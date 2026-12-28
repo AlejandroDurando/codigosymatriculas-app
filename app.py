@@ -5,55 +5,40 @@ import unicodedata
 
 # ---------- Helpers de normalización ----------
 def strip_accents(s: str) -> str:
-    """Quita tildes/diacríticos."""
     return "".join(
         c for c in unicodedata.normalize("NFD", str(s))
         if unicodedata.category(c) != "Mn"
     )
 
 def norm(s) -> str:
-    """Normaliza para comparar: sin tildes, minúsculas, trim."""
     return strip_accents(str(s)).lower().strip()
 
 def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
-    # Quita espacios y pasa a mayúsculas para evitar errores por variantes
     mapping = {c: c.strip().upper() for c in df.columns}
     df = df.rename(columns=mapping)
-    # Normaliza variantes con/sin tilde o espacios
     if "CÓDIGO" in df.columns and "CODIGO" not in df.columns:
         df = df.rename(columns={"CÓDIGO": "CODIGO"})
     if "DESCRIPCIÓN" in df.columns and "DESCRIPCION" not in df.columns:
         df = df.rename(columns={"DESCRIPCIÓN": "DESCRIPCION"})
-    if "BIEN DE USO" in df.columns and "BIEN_DE_USO" not in df.columns:
-        df = df.rename(columns={"BIEN DE USO": "BIEN_DE_USO"})
     return df
 
 @st.cache_data
 def load_data():
     xls = pd.ExcelFile("matriculas.xlsx")
-    data = {
-        "MATRICULAS": normalize_columns(xls.parse("MATRICULAS")),
+    return {
         "SUCURSALES": normalize_columns(xls.parse("SUCURSALES")),
         "COMPRAS":    normalize_columns(xls.parse("COMPRAS")),
         "AGENCIAS":   normalize_columns(xls.parse("AGENCIAS")),
         "MOVILIDADES":normalize_columns(xls.parse("MOVILIDADES")),
     }
-    return data
 
 # ---------- Resaltado ignorando tildes ----------
 def highlight(text: str, q: str) -> str:
-    """
-    Resalta coincidencias de q en text ignorando tildes y mayúsculas/minúsculas,
-    conservando el texto original.
-    """
     if not q:
         return str(text)
-
     original = str(text)
-
-    # Construimos una versión sin tildes + un mapa de índices al original
     norm_chars = []
-    index_map = []  # index_map[i_norm] = i_original
+    index_map = []
     for i, ch in enumerate(original):
         decomp = unicodedata.normalize("NFD", ch)
         for d in decomp:
@@ -62,28 +47,22 @@ def highlight(text: str, q: str) -> str:
                 index_map.append(i)
     norm_text = "".join(norm_chars).lower()
     norm_q = norm(q)
-
     if not norm_q:
         return original
-
     pattern = re.compile(re.escape(norm_q), re.IGNORECASE)
     result = []
     last_orig = 0
-
     for m in pattern.finditer(norm_text):
-        # m.start/end están en el string normalizado → mapeamos al original
         start_norm, end_norm = m.start(), m.end()
         start_orig = index_map[start_norm]
-        end_orig = index_map[end_norm - 1] + 1  # fin exclusivo
-
+        end_orig = index_map[end_norm - 1] + 1
         result.append(original[last_orig:start_orig])
         result.append(
-            f"<mark style='background:yellow;color:black;font-weight:600'>"
+            f"<mark style='background:#ffd700;color:#1f4e79;font-weight:700;padding:0 2px;border-radius:3px'>"
             f"{original[start_orig:end_orig]}"
             f"</mark>"
         )
         last_orig = end_orig
-
     result.append(original[last_orig:])
     return "".join(result)
 
@@ -119,85 +98,116 @@ keyword_map = {
     "sunchadora":"202","taladro":"202","taladro hoyador":"202",
 }
 
-# ---------- UI ----------
-st.title("🔎 Buscador de Códigos y Matrículas")
+# ---------- Estilos globales ----------
+st.markdown("""
+<style>
+    .stApp { background-color: #f0f4f8; }
+
+    .app-header {
+        background: linear-gradient(135deg, #1f4e79 0%, #2e6da4 100%);
+        color: white;
+        padding: 28px 32px;
+        border-radius: 16px;
+        margin-bottom: 28px;
+        box-shadow: 0 4px 16px rgba(31,78,121,0.25);
+    }
+    .app-header h1 { margin: 0; font-size: 1.9rem; font-weight: 700; letter-spacing: -0.5px; }
+    .app-header p { margin: 6px 0 0; font-size: 0.95rem; opacity: 0.85; }
+
+    .stSelectbox label { font-weight: 600; color: #1f4e79; }
+    .stTextInput label { font-weight: 600; color: #1f4e79; }
+
+    .card-keyword {
+        background: #1f4e79;
+        border-left: 5px solid #ffd700;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin: 10px 0;
+        box-shadow: 0 2px 8px rgba(31,78,121,0.18);
+    }
+    .card-keyword h4 { color: #ffd700; margin: 0 0 8px; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.5px; }
+    .card-keyword .code-badge { display: inline-block; background: rgba(255,255,255,0.15); color: #fff; font-weight: 700; font-size: 1.1rem; padding: 2px 10px; border-radius: 6px; margin-right: 8px; }
+    .card-keyword .desc { color: #e8f0fe; font-size: 1rem; display: inline; }
+
+    .card-result {
+        background: #ffffff;
+        border: 1px solid #d0dce8;
+        border-left: 5px solid #1f4e79;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin: 10px 0;
+        box-shadow: 0 1px 4px rgba(31,78,121,0.08);
+    }
+    .card-result h4 { color: #1f4e79; margin: 0 0 6px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.5px; }
+    .card-result .code-badge { display: inline-block; background: #1f4e79; color: #fff; font-weight: 700; font-size: 1.1rem; padding: 2px 10px; border-radius: 6px; margin-right: 8px; }
+    .card-result .desc { color: #2c3e50; font-size: 1rem; display: inline; }
+
+    hr { border: none; border-top: 1px solid #d0dce8; margin: 18px 0; }
+</style>
+""", unsafe_allow_html=True)
+
+# ---------- Header ----------
+st.markdown("""
+<div class="app-header">
+    <h1>🔎 Buscador de Códigos</h1>
+    <p>Buscá códigos por número, descripción o palabra clave</p>
+</div>
+""", unsafe_allow_html=True)
+
 data = load_data()
 
-modo = st.selectbox("Elegí el modo de búsqueda:", ["CÓDIGOS", "MATRÍCULAS"])
+# ---------- Selectores ----------
+col1, col2 = st.columns([1, 2])
+with col1:
+    categoria = st.selectbox("Categoría:", ["SUCURSALES", "AGENCIAS", "COMPRAS", "MOVILIDADES"])
+with col2:
+    q = st.text_input("Número o descripción:", placeholder="Ej: taladro, 202, cable...")
 
-if modo == "CÓDIGOS":
-    categoria = st.selectbox("Elegí la categoría:", ["SUCURSALES", "AGENCIAS", "COMPRAS", "MOVILIDADES"])
-    df = data[categoria]
-    q = st.text_input("Escribí el número o una palabra para buscar:")
+df = data[categoria]
 
-    if q:
-        qn = norm(q)  # <-- sin tildes, lowercase
+# ---------- Resultados ----------
+if q:
+    qn = norm(q)
 
-        # 1) Coincidencias por palabras clave (parcial, ignorando tildes)
-        matches = [(phrase, code) for phrase, code in keyword_map.items() if qn in norm(phrase)]
+    # 1) Coincidencias por palabras clave
+    matches = [(phrase, code) for phrase, code in keyword_map.items() if qn in norm(phrase)]
 
-        if matches:
-            for phrase, code in matches:
-                rows = df[df["CODIGO"].astype(str) == str(code)]
-                if not rows.empty:
-                    desc = rows.iloc[0]["DESCRIPCION"]
-                    st.markdown(
-                        f"""
-                        <div style="background:#0f5132;border:1px solid #14532d;border-radius:12px;padding:14px;margin:10px 0">
-                          <h4 style="color:#00ffc8;margin:0 0 6px">🔑 Palabra clave: {highlight(phrase, q)}</h4>
-                          <div style="color:#fff">Código <b>{code}</b>: {highlight(desc, q)}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True
-                    )
-                else:
-                    st.warning(f"La palabra clave '{phrase}' apunta al código {code}, pero no existe en **{categoria}**.")
-
-        # 2) Búsqueda normal en código/descr. (ignorando tildes)
-        mask = df.apply(
-            lambda r: qn in norm(r.get("CODIGO","")) or qn in norm(r.get("DESCRIPCION","")),
-            axis=1
-        )
-        results = df[mask]
-
-        if not results.empty:
-            for _, r in results.iterrows():
+    if matches:
+        st.markdown("<hr>", unsafe_allow_html=True)
+        st.markdown("<p style='color:#1f4e79;font-weight:600;font-size:0.9rem;margin-bottom:4px'>🔑 COINCIDENCIAS POR PALABRA CLAVE</p>", unsafe_allow_html=True)
+        for phrase, code in matches:
+            rows = df[df["CODIGO"].astype(str) == str(code)]
+            if not rows.empty:
+                desc = rows.iloc[0]["DESCRIPCION"]
                 st.markdown(
-                    f"""
-                    <div style="background:#1e1e1e;border:1px solid #444;border-radius:12px;padding:14px;margin:10px 0">
-                      <h4 style="color:#00ffc8;margin:0 0 6px">📌 Código {r['CODIGO']}</h4>
-                      <div style="color:#fff">{highlight(r['DESCRIPCION'], q)}</div>
-                    </div>
-                    """,
+                    f"""<div class="card-keyword">
+                      <h4>🔑 Palabra clave: {highlight(phrase, q)}</h4>
+                      <span class="code-badge">{code}</span>
+                      <span class="desc">{highlight(desc, q)}</span>
+                    </div>""",
                     unsafe_allow_html=True
                 )
-        elif not matches:
-            st.warning("⚠️ No se encontraron resultados.")
+            else:
+                st.warning(f"La palabra clave '{phrase}' apunta al código {code}, pero no existe en **{categoria}**.")
 
-else:  # MATRÍCULAS
-    df = data["MATRICULAS"]
-    q = st.text_input("Escribí número de matrícula o parte del material:")
-    if q:
-        qn = norm(q)  # <-- sin tildes
+    # 2) Búsqueda normal en código/descr.
+    mask = df.apply(
+        lambda r: qn in norm(r.get("CODIGO","")) or qn in norm(r.get("DESCRIPCION","")),
+        axis=1
+    )
+    results = df[mask]
 
-        mask = df.apply(
-            lambda r: qn in norm(r.get("MATRICULA","")) or qn in norm(r.get("MATERIAL","")),
-            axis=1
-        )
-        results = df[mask]
-
-        if not results.empty:
-            for _, r in results.iterrows():
-                material = highlight(r.get("MATERIAL",""), q)
-                st.markdown(
-                    f"""
-                    <div style="background:#1e1e1e;border:1px solid #444;border-radius:12px;padding:14px;margin:10px 0">
-                      <h4 style="color:#00ffc8;margin:0 0 6px">🔖 Matrícula {r.get('MATRICULA','')}</h4>
-                      <div style="color:#fff">{material}</div>
-                      <div style="color:#bbb;margin-top:6px">Bien de uso: <b>{r.get('BIEN_DE_USO', r.get('BIEN DE USO',''))}</b></div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
-        else:
-            st.warning("⚠️ No se encontraron resultados en Matrículas.")
+    if not results.empty:
+        st.markdown("<hr>", unsafe_allow_html=True)
+        st.markdown(f"<p style='color:#1f4e79;font-weight:600;font-size:0.9rem;margin-bottom:4px'>📋 RESULTADOS EN {categoria}</p>", unsafe_allow_html=True)
+        for _, r in results.iterrows():
+            st.markdown(
+                f"""<div class="card-result">
+                  <h4>📌 Código</h4>
+                  <span class="code-badge">{r['CODIGO']}</span>
+                  <span class="desc">{highlight(r['DESCRIPCION'], q)}</span>
+                </div>""",
+                unsafe_allow_html=True
+            )
+    elif not matches:
+        st.warning("⚠️ No se encontraron resultados.")
